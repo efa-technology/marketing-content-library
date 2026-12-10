@@ -211,7 +211,9 @@ input[type=search]{font-size:15.5px}
  html[data-theme=dark] .preview{background:#14253A!important}
  .sheet-backdrop{display:block;position:fixed;inset:0;z-index:39;background:rgba(20,37,58,.45);opacity:0;pointer-events:none;transition:opacity .3s}
  html.sheet-open .sheet-backdrop{opacity:1;pointer-events:auto}
- html.sheet-open,html.sheet-open body{overflow:hidden}
+ html.sheet-open,html.sheet-open body{overflow:hidden;overscroll-behavior:none}
+ body.sheet-lock{position:fixed;left:0;right:0;width:100%}
+ .preview{touch-action:pan-y}
  .sheet-bar{display:flex;position:sticky;top:0;z-index:3;height:34px;align-items:center;justify-content:center;background:inherit;border-radius:22px 22px 0 0;touch-action:none}
  .sheet-handle{width:42px;height:5px;border-radius:3px;background:rgba(25,25,25,.22)}
  html[data-theme=dark] .sheet-handle{background:rgba(255,255,255,.3)}
@@ -442,23 +444,27 @@ window.addEventListener('focus',reloadSharePointPlayers);document.addEventListen
  const sheetMQ=matchMedia('(max-width:900px)');const pv=document.getElementById('preview');
  if(pv){
   const backdrop=document.createElement('div');backdrop.className='sheet-backdrop';document.body.appendChild(backdrop);
-  let isOpen=false,stopped=false,lastFocus=null;
+  let isOpen=false,stopped=false,lastFocus=null,lockY=0,pushed=false;
   const chrome=()=>{if(pv.querySelector('.sheet-bar'))return;
    pv.insertAdjacentHTML('afterbegin','<div class="sheet-bar"><span class="sheet-handle" aria-hidden="true"></span><button type="button" class="sheet-close" aria-label="Close video details">&times;</button></div>');
    pv.querySelector('.sheet-close').onclick=()=>closeSheet()};
   const rp2=window.renderPreview;if(rp2)window.renderPreview=function(...a){const out=rp2.apply(this,a);chrome();return out};
   chrome();
-  const stopMedia=()=>{pv.querySelectorAll('video').forEach(v=>v.pause());pv.querySelectorAll('iframe').forEach(f=>{f.src='about:blank'});stopped=true};
+  // stop playback by removing the player (changing its address would add a browser history entry)
+  const stopMedia=()=>{pv.querySelectorAll('video').forEach(v=>v.pause());pv.querySelectorAll('iframe').forEach(f=>f.remove());stopped=true};
   const openSheet=()=>{if(!sheetMQ.matches||isOpen)return;
    if(stopped&&typeof previewSignature!=='undefined'){previewSignature=null;stopped=false;window.renderPreview()}
-   isOpen=true;lastFocus=document.activeElement;pv.scrollTop=0;pv.setAttribute('role','dialog');pv.setAttribute('aria-modal','true');
+   isOpen=true;lastFocus=document.activeElement;pv.scrollTop=0;pv.style.transform='';pv.style.transition='';pv.setAttribute('role','dialog');pv.setAttribute('aria-modal','true');
+   // freeze the page behind so swipes can't scroll, bounce or pull-to-refresh it
+   lockY=window.scrollY;document.body.style.top=(-lockY)+'px';document.body.classList.add('sheet-lock');
    document.documentElement.classList.add('sheet-open');
-   try{history.pushState({efSheet:1},'')}catch(e){}
+   pushed=false;try{history.pushState({efSheet:1},'');pushed=true}catch(e){}
    setTimeout(()=>pv.querySelector('.sheet-close')?.focus({preventScroll:true}),50)};
   const closeSheet=(fromHistory)=>{if(!isOpen)return;isOpen=false;
-   document.documentElement.classList.remove('sheet-open');pv.style.transform='';pv.removeAttribute('aria-modal');pv.removeAttribute('role');
+   document.documentElement.classList.remove('sheet-open');pv.style.transition='';pv.style.transform='';pv.removeAttribute('aria-modal');pv.removeAttribute('role');
+   document.body.classList.remove('sheet-lock');document.body.style.top='';window.scrollTo(0,lockY);
    stopMedia();
-   if(!fromHistory&&history.state&&history.state.efSheet){try{history.back()}catch(e){}}
+   if(!fromHistory&&pushed&&history.state&&history.state.efSheet){pushed=false;try{history.back()}catch(e){}}
    if(lastFocus&&lastFocus.focus)lastFocus.focus({preventScroll:true})};
   window.addEventListener('popstate',()=>{if(isOpen)closeSheet(true)});
   backdrop.addEventListener('click',()=>closeSheet());
@@ -468,8 +474,13 @@ window.addEventListener('focus',reloadSharePointPlayers);document.addEventListen
   // swipe down to close
   let startY=null,dy=0;
   pv.addEventListener('touchstart',e=>{if(!isOpen)return;const onBar=e.target.closest('.sheet-bar');if(onBar||pv.scrollTop<=0){startY=e.touches[0].clientY;dy=0}},{passive:true});
-  pv.addEventListener('touchmove',e=>{if(startY===null)return;dy=e.touches[0].clientY-startY;if(dy>0&&pv.scrollTop<=0){pv.style.transition='none';pv.style.transform=`translateY(${dy}px)`}},{passive:true});
-  pv.addEventListener('touchend',()=>{if(startY===null)return;pv.style.transition='';if(dy>110)closeSheet();else pv.style.transform='';startY=null;dy=0});
+  pv.addEventListener('touchmove',e=>{if(startY===null||!isOpen)return;dy=e.touches[0].clientY-startY;
+   if(dy>0&&pv.scrollTop<=0){if(e.cancelable)e.preventDefault();pv.style.transition='none';pv.style.transform=`translateY(${dy}px)`}
+   else if(dy<0){startY=null;pv.style.transition='';pv.style.transform=''}},{passive:false});
+  const endSwipe=()=>{if(startY===null)return;startY=null;pv.style.transition='';if(dy>110)closeSheet();else pv.style.transform='';dy=0};
+  pv.addEventListener('touchend',endSwipe);pv.addEventListener('touchcancel',endSwipe);
+  // a swipe that starts on the dimmed area also stays inside the pop-up
+  backdrop.addEventListener('touchmove',e=>{if(e.cancelable)e.preventDefault()},{passive:false});
  }
  decorateGrid();decorateFilters();
 })();
